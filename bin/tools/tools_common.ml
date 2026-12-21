@@ -98,8 +98,9 @@ let tool_group_of_executable exe =
   let+ groups = Dune_rules.Lock_dir.tool_groups () in
   match
     List.filter groups ~f:(fun (group : Workspace.Tool_group.t) ->
-      List.exists group.executables ~f:(fun (_, executable) ->
-        String.equal executable exe))
+      List.exists group.tools ~f:(fun (_, (tool : Workspace.Tool_group.tool_dependency)) ->
+        List.exists tool.executables ~f:(fun (_, executable) ->
+          String.equal executable exe)))
   with
   | [] -> None
   | [ group ] -> Some group
@@ -112,6 +113,7 @@ let tool_group_of_executable exe =
              Dune_pkg.Tool_name.to_string (Workspace.Tool_group.name group))
            |> String.concat ~sep:", ")
       ]
+;;
 ;;
 
 (* The paths to build to install the tools of [group]. *)
@@ -283,10 +285,10 @@ let env_command =
                let name = Workspace.Tool_group.name group in
                List.map
                  group.tools
-                 ~f:(fun (_, { Dune_lang.Package_dependency.name = package; _ }) ->
+                 ~f:(fun (_, (tool : Workspace.Tool_group.tool_dependency)) ->
                    Path.build
                      (Path.Build.relative
-                        (Pkg_dev_tool.package_target_dir name package)
+                        (Pkg_dev_tool.package_target_dir name tool.name)
                         "bin")))
            in
            lock_dir_bin_dirs, tool_group_bin_dirs))
@@ -320,4 +322,6 @@ let env_command =
     Cmd.info "env" ~doc
   in
   Cmd.v info term
+;;
+;;
 ;;

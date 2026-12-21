@@ -309,11 +309,16 @@ module Tool_group = struct
     | Lock_dir of Lock_dir.t
     | Inherit of inherit_
 
+  type tool_dependency =
+    { name : Dune_lang.Package_name.t
+    ; constraint_ : Dune_pkg.Package_dependency.Constraint.t option
+    ; executables : (Loc.t * string) list
+    }
+
   type t =
     { loc : Loc.t
     ; name : name
-    ; tools : (Loc.t * Dune_lang.Package_dependency.t) list
-    ; executables : (Loc.t * string) list
+    ; tools : (Loc.t * tool_dependency) list
     ; lock_dir : lock_dir
     }
 
@@ -343,17 +348,32 @@ module Tool_group = struct
       ]
   ;;
 
+  let tool_dependency_repr =
+    Repr.record
+      "tool-dependency"
+      [ Repr.field
+          "name"
+          (Repr.abstract Dune_lang.Package_name.to_dyn)
+          ~get:(fun (t : tool_dependency) -> t.name)
+      ; Repr.field
+          "constraint"
+          (Repr.option (Repr.abstract Dune_pkg.Package_dependency.Constraint.to_dyn))
+          ~get:(fun (t : tool_dependency) -> t.constraint_)
+      ; Repr.field
+          "executables"
+          (Repr.list Repr.string)
+          ~get:(fun (t : tool_dependency) -> List.map t.executables ~f:snd)
+      ]
+  ;;
+  ;;
+
   let repr =
     Repr.record
       "tool-group"
       [ Repr.field "loc" Loc.repr ~get:(fun t -> t.loc)
       ; Repr.field "name" (Repr.abstract Dune_pkg.Tool_name.to_dyn) ~get:(fun t -> name t)
-      ; Repr.field
-          "tools"
-          (Repr.list (Repr.abstract Dune_lang.Package_dependency.to_dyn))
-          ~get:(fun t -> List.map t.tools ~f:snd)
-      ; Repr.field "executables" (Repr.list Repr.string) ~get:(fun t ->
-          List.map t.executables ~f:snd)
+      ; Repr.field "tools" (Repr.list tool_dependency_repr) ~get:(fun t ->
+          List.map t.tools ~f:snd)
       ; Repr.field
           "lock_dir"
           (Repr.variant
@@ -370,10 +390,7 @@ module Tool_group = struct
   ;;
 
   let to_dyn = Repr.to_dyn repr
-
-  let hash { loc; name; tools; executables; lock_dir } =
-    Poly.hash (loc, name, tools, executables, lock_dir)
-  ;;
+  let hash { loc; name; tools; lock_dir } = Poly.hash (loc, name, tools, lock_dir)
 
   let equal_inherit { context; shared_packages } t =
     Tuple.T2.equal Loc.equal Context_name.equal context t.context
@@ -389,14 +406,20 @@ module Tool_group = struct
     && Dune_pkg.Tool_name.equal name t.name
   ;;
 
-  let equal { loc; name; tools; executables; lock_dir } t =
+  let equal_tool_dependency
+        { name; constraint_; executables }
+        (t : tool_dependency)
+    =
+    Dune_lang.Package_name.equal name t.name
+    && Option.equal Dune_lang.Package_constraint.equal constraint_ t.constraint_
+    && List.equal (Tuple.T2.equal Loc.equal String.equal) executables t.executables
+  ;;
+  ;;
+
+  let equal { loc; name; tools; lock_dir } t =
     Loc.equal loc t.loc
     && name_equal name t.name
-    && List.equal
-         (Tuple.T2.equal Loc.equal Dune_lang.Package_dependency.equal)
-         tools
-         t.tools
-    && List.equal (Tuple.T2.equal Loc.equal String.equal) executables t.executables
+    && List.equal (Tuple.T2.equal Loc.equal equal_tool_dependency) tools t.tools
     &&
     match lock_dir, t.lock_dir with
     | Lock_dir a, Lock_dir b -> Lock_dir.equal a b
@@ -404,21 +427,77 @@ module Tool_group = struct
     | _ -> false
   ;;
 
+  (* A tool is either a bare package name, or a list starting with the package
+     name, followed by an optional constraint and an optional
+     [(executables ...)] clause:
+
+     {v (name <constraint>? (executables <exe>...)?) v} *)
+  let decode_tool : tool_dependency Dune_lang.Decoder.t =
+    let executables_clause =
+      let+ executables =
+        enter
+          (let+ () = keyword "executables"
+           and+ executables = repeat (located string) in
+           executables)
+      in
+      `Executables executables
+    in
+    let constraint_clause =
+      let+ constraint_ = Dune_lang.Package_constraint.decode in
+      `Constraint constraint_
+    in
+    peek_exn
+    >>= function
+    | List _ ->
+      enter
+        (let+ loc = loc
+         and+ name = Dune_lang.Package_name.decode
+         and+ items = repeat (executables_clause <|> constraint_clause) in
+         let constraint_ =
+           match
+             List.filter_map items ~f:(function
+               | `Constraint c -> Some c
+               | `Executables _ -> None)
+           with
+           | [] -> None
+           | [ c ] -> Some c
+           | _ :: _ :: _ ->
+             User_error.raise ~loc [ Pp.text "A tool can have at most one constraint." ]
+         in
+         let executables =
+           match
+             List.filter_map items ~f:(function
+               | `Executables e -> Some e
+               | `Constraint _ -> None)
+           with
+           | [] -> []
+           | [ e ] -> e
+           | _ :: _ :: _ ->
+             User_error.raise
+               ~loc
+               [ Pp.text "A tool can have at most one (executables ...) clause." ]
+         in
+         { name; constraint_; executables })
+    | _ ->
+      let+ { Dune_lang.Package_dependency.name; constraint_ } =
+        Dune_lang.Package_dependency.decode
+      in
+      { name; constraint_; executables = [] }
+  ;;
+  ;;
+
   let decode ~dir =
     fields
       (let+ loc = loc
        and+ name = field_o "name" Dune_pkg.Tool_name.decode_loc
        and+ tools =
-         let+ loc, tools =
-           located @@ field "tools" (repeat (located Dune_lang.Package_dependency.decode))
-         in
+         let+ loc, tools = located @@ field "tools" (repeat (located decode_tool)) in
          if List.is_empty tools
          then
            User_error.raise
              ~loc
              [ Pp.text "A tool group must declare at least one tool." ];
          tools
-       and+ executables = field "executables" (repeat (located string)) ~default:[]
        and+ lock_dir =
          fields_mutually_exclusive
            ~default:None
@@ -459,7 +538,7 @@ module Tool_group = struct
          | Some (loc, name) -> { implicit = false; loc; name }
          | None ->
            (match tools with
-            | [ (loc, { Dune_lang.Package_dependency.name; _ }) ] ->
+            | [ (loc, { name; _ }) ] ->
               { implicit = true; loc; name = Dune_pkg.Tool_name.of_package_name name }
             | _ ->
               User_error.raise
@@ -467,7 +546,7 @@ module Tool_group = struct
                 [ Pp.text "A tool group with several tools must have a (name ...) field."
                 ])
        in
-       { loc; name; tools; executables; lock_dir })
+       { loc; name; tools; lock_dir })
   ;;
 end
 
@@ -1378,8 +1457,8 @@ let check_no_duplicate_tool_group_names (tool_groups : Tool_group.t list) =
 let check_no_duplicate_tools (tool_groups : Tool_group.t list) =
   let check scope tools =
     match
-      Package.Name.Map.of_list_map tools ~f:(fun (loc, dep) ->
-        dep.Dune_lang.Package_dependency.name, loc)
+      Package.Name.Map.of_list_map tools ~f:(fun (loc, (dep : Tool_group.tool_dependency)) ->
+        dep.name, loc)
     with
     | Ok _ -> ()
     | Error (name, (loc1, _), (loc2, _)) ->
@@ -1413,6 +1492,7 @@ let check_no_duplicate_tools (tool_groups : Tool_group.t list) =
   Context_name.Map.of_list_multi inherited
   |> Context_name.Map.iteri ~f:(fun context tools ->
     check (Some context) (isolated @ List.concat tools))
+;;
 ;;
 
 let check_tool_groups_contexts contexts (tool_groups : Tool_group.t list) =

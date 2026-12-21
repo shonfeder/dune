@@ -60,11 +60,16 @@ module Tool_group : sig
     | Lock_dir of Lock_dir.t
     | Inherit of inherit_
 
+  type tool_dependency =
+    { name : Dune_lang.Package_name.t
+    ; constraint_ : Dune_pkg.Package_dependency.Constraint.t option
+    ; executables : (Loc.t * string) list (** The executables the tools provide. *)
+    }
+
   type t =
     { loc : Loc.t
     ; name : name (** The name of the tool. *)
-    ; tools : (Loc.t * Dune_lang.Package_dependency.t) list
-    ; executables : (Loc.t * string) list (** The executables the tools provide. *)
+    ; tools : (Loc.t * tool_dependency) list
     ; lock_dir : lock_dir
     }
 
