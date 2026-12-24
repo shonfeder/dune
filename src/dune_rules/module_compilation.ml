@@ -605,6 +605,12 @@ let build_inference_alias cctx ~name ~aliases =
           (Lib_mode.Cm_kind.Map.get (Compilation_context.includes cctx) (Ocaml Cmi))
       ; Hidden_deps
           (Dep.Set.of_files (Obj_dir.Module.L.cm_files obj_dir aliases ~kind:(Ocaml Cmi)))
+      ; Hidden_deps
+          (Dep.Set.singleton
+             (Dep.file_selector
+                (File_selector.of_glob
+                   ~dir:ocaml.lib_config.stdlib_dir
+                   (Glob.of_string "*.cmi"))))
       ; A "-o"
       ; Target cmi
       ; Command.Ml_kind.flag Intf
